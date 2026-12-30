@@ -149,12 +149,23 @@ class BotHub:
                 await self.db.log(bot_id, "ERROR", f"start failed: {e}")
             return rt
 
-    async def stop(self, bot_id: int):
+    async def stop(self, bot_id: int, mark_disabled: bool = True):
         async with self._lock:
             rt = self.runtimes.pop(bot_id, None)
             if rt:
                 await rt.stop()
-            await self.db.set_bot_enabled(bot_id, False)
+            if mark_disabled:
+                await self.db.set_bot_enabled(bot_id, False)
+
+    async def shutdown_all(self):
+        """Process band hone par runtimes roko, lekin enabled flag
+        mat chhuo — warna har redeploy/restart ke baad bots DB me
+        disabled padhe rehte aur khud start hi nahi hote the."""
+        for bid in list(self.runtimes.keys()):
+            try:
+                await self.stop(bid, mark_disabled=False)
+            except Exception:
+                pass
 
     async def remove(self, bot_id: int):
         await self.stop(bot_id)

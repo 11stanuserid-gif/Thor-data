@@ -55,11 +55,7 @@ async def main():
             print("Headless mode — bots are running. Ctrl+C to stop.")
             await asyncio.Event().wait()
     finally:
-        for bid in list(hub.runtimes.keys()):
-            try:
-                await hub.stop(bid)
-            except Exception:
-                pass
+        await hub.shutdown_all()
         await db.close()
 
 
