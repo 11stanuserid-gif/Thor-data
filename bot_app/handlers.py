@@ -14,8 +14,7 @@ from aiogram import F, Router
 from aiogram.filters import Command, Filter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import (CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup,
-                           Message)
+from aiogram.types import KeyboardButton, Message, ReplyKeyboardMarkup
 
 from adapters import (CUSTOM_CAPTCHA_HELP, CUSTOM_EMAIL_HELP,
                       DEFAULT_CUSTOM_CAPTCHA_CONFIG, DEFAULT_CUSTOM_EMAIL_CONFIG,
@@ -30,18 +29,70 @@ def esc(x) -> str:
     return html.escape(str(x if x is not None else ""))
 
 
-def btn(text: str, data: str) -> InlineKeyboardButton:
-    return InlineKeyboardButton(text=text, callback_data=data)
+# Reply-button design system (advanced developer look):
+#   green  (success) = main action  (add / test / run / create / start)
+#   blue   (primary) = secondary    (menus / lists / back / settings)
+#   red    (danger)  = destructive  (delete / cancel / stop)
+SEP = "━━━━━━━━━━━━━━━━━━━━━━"
+FOOTER = "│ ✨ ᴘʀᴏᴠɪᴅᴇʀ ᴍᴀɴᴀɢᴇʀ"
+_SC = str.maketrans("abcdefghijklmnopqrstuvwxyz",
+                    "ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘǫʀsᴛᴜᴠᴡxʏᴢ")
 
 
-def kbd(*rows) -> InlineKeyboardMarkup:
+def sc(text: str) -> str:
+    """Latin -> small-caps unicode, baaki characters as-is."""
+    return str(text).lower().translate(_SC)
+
+
+def frame(text: str) -> str:
+    """Premium small-caps frame: separator + footer (short screens only)."""
+    if len(text) > 3400 or FOOTER in text:
+        return text
+    return f"{text}\n{SEP}\n{FOOTER}"
+
+
+def _style(text: str, data: str) -> str:
+    t = text.lower()
+    if any(w in t for w in ("delete", "cancel", "stop")) or ":del" in data:
+        return "danger"
+    if any(w in t for w in ("add", "test", "run", "create", "start",
+                            "yes", "auto-detect", "import", "toggle")):
+        return "success"
+    return "primary"
+
+
+class _Btn:
+    """Ek reply button: label user ko dikhta hai, data routing ke liye."""
+    __slots__ = ("text", "data")
+
+    def __init__(self, text, data):
+        self.text, self.data = text, data
+
+
+def btn(text: str, data: str) -> _Btn:
+    return _Btn(text, data)
+
+
+# Label -> action data. Reply button dabane par Telegram sirf label
+# bhejta hai, isliye har keyboard banne par mapping yahan save hoti hai.
+BTN_MAP = {}
+
+
+def kbd(*rows) -> ReplyKeyboardMarkup:
     out = []
     for r in rows:
-        if isinstance(r, InlineKeyboardButton):
-            out.append([r])
-        else:
-            out.append(list(r))
-    return InlineKeyboardMarkup(inline_keyboard=out)
+        row = [r] if isinstance(r, _Btn) else list(r)
+        kb_row = []
+        for b in row:
+            BTN_MAP[b.text] = b.data
+            try:
+                kb_row.append(KeyboardButton(text=b.text, style=_style(b.text, b.data)))
+            except Exception:
+                kb_row.append(KeyboardButton(text=b.text))
+        out.append(kb_row)
+    return ReplyKeyboardMarkup(keyboard=out, resize_keyboard=True,
+                               is_persistent=True,
+                               input_field_placeholder="Neeche button dabao")
 
 
 def mask_key(k: str) -> str:
@@ -112,19 +163,11 @@ class W(StatesGroup):
 def build_router(rt) -> Router:
     router = Router()
     router.message.filter(IsAdmin(rt))
-    router.callback_query.filter(IsAdmin(rt))
     db, mgr, hub = rt.db, rt.manager, rt.hub
 
     async def reply(event, text: str, keyboard=None):
-        if isinstance(event, CallbackQuery):
-            try:
-                await event.message.edit_text(text, reply_markup=keyboard)
-            except Exception as e:
-                if "not modified" in str(e).lower():
-                    return
-                await event.message.answer(text, reply_markup=keyboard)
-        else:
-            await event.answer(text, reply_markup=keyboard)
+        msg = getattr(event, "message", event)
+        await msg.answer(frame(text), reply_markup=keyboard)
 
     # ---------------------------------------------------------- common menus
     def main_kb():
@@ -133,7 +176,7 @@ def build_router(rt) -> Router:
             [btn("📧 Email", "m:email"), btn("🌐 Proxies", "m:proxy")],
             [btn("🔄 Rotation", "m:rotation"), btn("🧪 Test all", "m:testall")],
             [btn("🤖 Bots", "m:bots"), btn("⚙️ Settings", "m:settings")],
-            [btn("📜 Logs", "m:logs")],
+            [btn("📜 Logs", "m:logs"), btn("❓ Help", "m:help")],
         )
 
     async def main_text() -> str:
@@ -142,22 +185,23 @@ def build_router(rt) -> Router:
         e = sum(1 for p in provs if p["type"] == "email")
         proxies = await db.list_proxies(rt.bot_id)
         return (
-            f"🤖 <b>Provider Manager</b>\n"
-            f"Bot: <b>{esc(rt.name)}</b> · Admin: <code>{rt.admin_id}</code>\n\n"
-            f"🧩 {c} captcha · 📧 {e} email · 🌐 {len(proxies)} proxies\n\n"
-            f"Tap a section below to manage providers."
+            f"🤖 <b>{sc('Provider Manager')}</b>\n{SEP}\n"
+            f"• 🟢 {sc('status')}: {sc('connected')} — <b>{esc(rt.name)}</b>\n"
+            f"• 👑 {sc('admin')}: <code>{rt.admin_id}</code>\n{SEP}\n"
+            f"• 🧩 {c} {sc('captcha')} · 📧 {e} {sc('email')} · 🌐 {len(proxies)} {sc('proxies')}\n\n"
+            f"{sc('Neeche button dabao, section choose karo.')}"
         )
 
-    def adapter_kb(ptype: str) -> InlineKeyboardMarkup:
+    def adapter_kb(ptype: str) -> ReplyKeyboardMarkup:
         rows = [[btn("✨ Auto-detect", f"p:new:{ptype}:auto")]]
         names = (["capsolver", "anticaptcha", "capmonster", "twocaptcha"]
                  if ptype == "captcha" else ["mailtm", "onesecmail"])
         for n in names:
             cls = (CAPTCHA_ADAPTERS if ptype == "captcha" else EMAIL_ADAPTERS).get(n)
             rows.append([btn(getattr(cls, "label", n) if cls else n, f"p:new:{ptype}:{n}")])
-        rows.append([btn("🛠 Custom HTTP (JSON config)", f"p:new:{ptype}:custom")])
-        rows.append([btn("⬅️ Back", f"m:{ptype}")])
-        return InlineKeyboardMarkup(inline_keyboard=rows)
+        rows.append([btn(f"🛠 Custom HTTP ({ptype})", f"p:new:{ptype}:custom")])
+        rows.append([btn(f"⬅️ {ptype.title()}", f"m:{ptype}")])
+        return kbd(*rows)
 
     async def provider_list_view(ptype: str):
         rows = await db.list_providers(rt.bot_id, ptype)
@@ -171,12 +215,12 @@ def build_router(rt) -> Router:
         for r in rows:
             st = "🟢" if (r["enabled"] and r["status"] == "active") else (
                 "🟡" if r["enabled"] else "⚪")
-            kb_rows.append([btn(f"{st} {r['name']} · {r['adapter']}", f"p:view:{r['id']}")])
+            kb_rows.append([btn(f"{st} {r['name']} · {r['adapter']} #{r['id']}", f"p:view:{r['id']}")])
         if ptype == "email":
             kb_rows.append([btn("📬 Create inbox", "inbox:new"), btn("📁 My inboxes", "inbox:list")])
         kb_rows.append([btn(f"➕ Add {ptype}", f"p:add:{ptype}")])
         kb_rows.append([btn("⬅️ Menu", "m:menu")])
-        return text, InlineKeyboardMarkup(inline_keyboard=kb_rows)
+        return text, kbd(*kb_rows)
 
     async def provider_detail(pid: int):
         r = await db.get_provider(pid)
@@ -218,9 +262,9 @@ def build_router(rt) -> Router:
             rows.append([btn("⚙️ Edit JSON config", f"p:editcfg:{pid}")])
         rows.append([btn("🔁 Toggle on/off", f"p:toggle:{pid}"), btn("⬆️", f"p:up:{pid}"),
                      btn("⬇️", f"p:down:{pid}")])
-        rows.append([btn("🗑 Delete", f"p:del:{pid}")])
-        rows.append([btn("⬅️ Back", f"m:{r['type']}")])
-        return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows)
+        rows.append([btn("🗑 Delete provider", f"p:del:{pid}")])
+        rows.append([btn(f"⬅️ {r['type'].title()} list", f"m:{r['type']}")])
+        return "\n".join(lines), kbd(*rows)
 
     # ---------------------------------------------------------- test batteries
     async def run_tests(row: dict):
@@ -274,17 +318,15 @@ def build_router(rt) -> Router:
     @router.message(Command("cancel"))
     async def cmd_cancel(m: Message, state: FSMContext):
         await state.clear()
-        await m.answer("Cancelled. /start to open the menu.")
+        await m.answer(frame("Cancelled."), reply_markup=main_kb())
 
     # ---------------------------------------------------------- main menu
-    @router.callback_query(F.data == "m:menu")
-    async def cb_menu(call: CallbackQuery, state: FSMContext):
+    async def cb_menu(call, state: FSMContext):
         await state.clear()
         await reply(call, await main_text(), main_kb())
         await call.answer()
 
-    @router.callback_query(F.data == "m:status")
-    async def cb_status(call: CallbackQuery):
+    async def cb_status(call):
         provs = await db.list_providers(rt.bot_id)
         lines = ["📊 <b>Status</b>", ""]
         for ptype, icon in (("captcha", "🧩"), ("email", "📧")):
@@ -302,18 +344,16 @@ def build_router(rt) -> Router:
         lines.append(f"\n🌐 Proxies: {len(pr)} total · {okp} healthy")
         mode = await db.get_setting(rt.bot_id, "rotation_mode", "priority")
         lines.append(f"🔄 Rotation: <b>{esc(mode)}</b>")
-        await reply(call, "\n".join(lines), kbd([btn("🔁 Refresh", "m:status")], [btn("⬅️ Menu", "m:menu")]))
+        await reply(call, "\n".join(lines), kbd([btn("🔁 Refresh status", "m:status")], [btn("⬅️ Menu", "m:menu")]))
         await call.answer()
 
-    @router.callback_query(F.data.in_({"m:captcha", "m:email"}))
-    async def cb_list(call: CallbackQuery):
+    async def cb_list(call):
         ptype = "captcha" if call.data == "m:captcha" else "email"
         text, keyboard = await provider_list_view(ptype)
         await reply(call, text, keyboard)
         await call.answer()
 
-    @router.callback_query(F.data == "m:logs")
-    async def cb_logs(call: CallbackQuery):
+    async def cb_logs(call):
         rows = await db.recent_logs(rt.bot_id, 15)
         if not rows:
             text = "📜 No logs yet."
@@ -322,11 +362,10 @@ def build_router(rt) -> Router:
                 f"<code>{fmt_ts(r['ts'])}</code> {esc(r['level'])}: {esc(str(r['message'])[:200])}"
                 for r in rows
             )
-        await reply(call, text, kbd([btn("🔁 Refresh", "m:logs")], [btn("⬅️ Menu", "m:menu")]))
+        await reply(call, text, kbd([btn("🔁 Refresh logs", "m:logs")], [btn("⬅️ Menu", "m:menu")]))
         await call.answer()
 
-    @router.callback_query(F.data == "m:testall")
-    async def cb_testall(call: CallbackQuery):
+    async def cb_testall(call):
         await call.answer("Testing all providers…")
         rows = await db.list_providers(rt.bot_id)
         enabled = [r for r in rows if r["enabled"]]
@@ -340,14 +379,12 @@ def build_router(rt) -> Router:
         await call.message.answer("\n".join(lines), reply_markup=kbd([btn("⬅️ Menu", "m:menu")]))
 
     # ---------------------------------------------------------- providers: list/add
-    @router.callback_query(F.data.startswith("p:add:"))
-    async def cb_add(call: CallbackQuery):
+    async def cb_add(call):
         ptype = call.data.split(":")[2]
         await reply(call, "Select the adapter type:", adapter_kb(ptype))
         await call.answer()
 
-    @router.callback_query(F.data.startswith("p:new:"))
-    async def cb_new(call: CallbackQuery, state: FSMContext):
+    async def cb_new(call, state: FSMContext):
         parts = call.data.split(":", 3)
         ptype, adapter = parts[2], parts[3]
         await state.set_state(W.add_name)
@@ -358,6 +395,8 @@ def build_router(rt) -> Router:
 
     @router.message(W.add_name)
     async def w_add_name(m: Message, state: FSMContext):
+        if await nav_dispatch(m, state):
+            return
         data = await state.get_data()
         name = (m.text or "").strip()[:64]
         if not name:
@@ -373,6 +412,8 @@ def build_router(rt) -> Router:
 
     @router.message(W.add_base)
     async def w_add_base(m: Message, state: FSMContext):
+        if await nav_dispatch(m, state):
+            return
         data = await state.get_data()
         txt = (m.text or "").strip()
         base = "" if txt.lower() in ("/skip", "skip", "-", "default") else txt
@@ -391,6 +432,8 @@ def build_router(rt) -> Router:
 
     @router.message(W.add_key)
     async def w_add_key(m: Message, state: FSMContext):
+        if await nav_dispatch(m, state):
+            return
         data = await state.get_data()
         txt = (m.text or "").strip()
         api_key = "" if txt.lower() in ("/skip", "skip", "-") else txt
@@ -403,6 +446,8 @@ def build_router(rt) -> Router:
 
     @router.message(W.add_custom)
     async def w_add_custom(m: Message, state: FSMContext):
+        if await nav_dispatch(m, state):
+            return
         data = await state.get_data()
         txt = (m.text or "").strip()
         if txt.lower() in ("/skip", "skip"):
@@ -453,15 +498,13 @@ def build_router(rt) -> Router:
                         [btn("⬅️ Menu", "m:menu")]))
 
     # ---------------------------------------------------------- provider detail actions
-    @router.callback_query(F.data.startswith("p:view:"))
-    async def cb_view(call: CallbackQuery):
+    async def cb_view(call):
         pid = int(call.data.split(":")[2])
         text, keyboard = await provider_detail(pid)
         await reply(call, text, keyboard)
         await call.answer()
 
-    @router.callback_query(F.data.startswith("p:toggle:"))
-    async def cb_toggle(call: CallbackQuery):
+    async def cb_toggle(call):
         pid = int(call.data.split(":")[2])
         row = await db.get_provider(pid)
         if not row:
@@ -473,8 +516,7 @@ def build_router(rt) -> Router:
         await reply(call, text, keyboard)
         await call.answer("Enabled" if new_enabled else "Disabled")
 
-    @router.callback_query(F.data.startswith("p:up:"))
-    async def cb_up(call: CallbackQuery):
+    async def cb_up(call):
         pid = int(call.data.split(":")[2])
         row = await db.get_provider(pid)
         if row:
@@ -483,8 +525,7 @@ def build_router(rt) -> Router:
         await reply(call, text, keyboard)
         await call.answer()
 
-    @router.callback_query(F.data.startswith("p:down:"))
-    async def cb_down(call: CallbackQuery):
+    async def cb_down(call):
         pid = int(call.data.split(":")[2])
         row = await db.get_provider(pid)
         if row:
@@ -493,19 +534,17 @@ def build_router(rt) -> Router:
         await reply(call, text, keyboard)
         await call.answer()
 
-    @router.callback_query(F.data.startswith("p:del:"))
-    async def cb_del(call: CallbackQuery):
+    async def cb_del(call):
         pid = int(call.data.split(":")[2])
         row = await db.get_provider(pid)
         if not row:
             await call.answer("Not found", show_alert=True)
             return
         await reply(call, f"🗑 Delete <b>{esc(row['name'])}</b>? This cannot be undone.",
-                    kbd([btn("✅ Yes, delete", f"p:delok:{pid}")], [btn("⬅️ Cancel", f"p:view:{pid}")]))
+                    kbd([btn("✅ Yes, delete provider", f"p:delok:{pid}")], [btn("⬅️ Keep provider", f"p:view:{pid}")]))
         await call.answer()
 
-    @router.callback_query(F.data.startswith("p:delok:"))
-    async def cb_delok(call: CallbackQuery):
+    async def cb_delok(call):
         pid = int(call.data.split(":")[2])
         row = await db.get_provider(pid)
         ptype = row["type"] if row else "captcha"
@@ -514,8 +553,7 @@ def build_router(rt) -> Router:
         await reply(call, "🗑 Deleted.\n\n" + text, keyboard)
         await call.answer()
 
-    @router.callback_query(F.data.startswith("p:edit:"))
-    async def cb_edit(call: CallbackQuery, state: FSMContext):
+    async def cb_edit(call, state: FSMContext):
         _, _, pid, field = call.data.split(":")
         await state.set_state(W.edit_field)
         await state.update_data(pid=int(pid), field=field)
@@ -524,6 +562,8 @@ def build_router(rt) -> Router:
 
     @router.message(W.edit_field)
     async def w_edit_field(m: Message, state: FSMContext):
+        if await nav_dispatch(m, state):
+            return
         data = await state.get_data()
         pid, field = data["pid"], data["field"]
         val = (m.text or "").strip()
@@ -542,8 +582,7 @@ def build_router(rt) -> Router:
         text, keyboard = await provider_detail(pid)
         await m.answer("✅ Updated.\n\n" + text, reply_markup=keyboard)
 
-    @router.callback_query(F.data.startswith("p:editcfg:"))
-    async def cb_editcfg(call: CallbackQuery, state: FSMContext):
+    async def cb_editcfg(call, state: FSMContext):
         pid = int(call.data.split(":")[2])
         await state.set_state(W.edit_custom)
         await state.update_data(pid=pid)
@@ -555,6 +594,8 @@ def build_router(rt) -> Router:
 
     @router.message(W.edit_custom)
     async def w_edit_custom(m: Message, state: FSMContext):
+        if await nav_dispatch(m, state):
+            return
         data = await state.get_data()
         pid = data["pid"]
         try:
@@ -570,8 +611,7 @@ def build_router(rt) -> Router:
         await m.answer("✅ Config updated.\n\n" + text, reply_markup=keyboard)
 
     # ---------------------------------------------------------- provider tests
-    @router.callback_query(F.data.startswith("t:"))
-    async def cb_test(call: CallbackQuery):
+    async def cb_test(call):
         parts = call.data.split(":")
         if len(parts) < 3:
             await call.answer()
@@ -633,14 +673,12 @@ def build_router(rt) -> Router:
         )
         return text, kb
 
-    @router.callback_query(F.data == "m:rotation")
-    async def cb_rotation(call: CallbackQuery):
+    async def cb_rotation(call):
         text, kb = await rotation_menu()
         await reply(call, text, kb)
         await call.answer()
 
-    @router.callback_query(F.data.startswith("rot:mode:"))
-    async def cb_rot_mode(call: CallbackQuery):
+    async def cb_rot_mode(call):
         mode = call.data.split(":")[2]
         if mode not in ("priority", "round_robin", "random", "least_fail"):
             await call.answer("Unknown mode", show_alert=True)
@@ -650,8 +688,7 @@ def build_router(rt) -> Router:
         await reply(call, text, kb)
         await call.answer(f"Mode: {mode}")
 
-    @router.callback_query(F.data == "rot:toggle_alert")
-    async def cb_rot_toggle_alert(call: CallbackQuery):
+    async def cb_rot_toggle_alert(call):
         cur = await db.get_setting(rt.bot_id, "alert_on_fail", "1")
         await db.set_setting(rt.bot_id, "alert_on_fail", "0" if cur == "1" else "1")
         text, kb = await rotation_menu()
@@ -673,14 +710,12 @@ def build_router(rt) -> Router:
         )
         return text, kb
 
-    @router.callback_query(F.data == "m:settings")
-    async def cb_settings(call: CallbackQuery):
+    async def cb_settings(call):
         text, kb = await settings_menu()
         await reply(call, text, kb)
         await call.answer()
 
-    @router.callback_query(F.data.startswith("rot:set:") | F.data.startswith("set:"))
-    async def cb_setting(call: CallbackQuery, state: FSMContext):
+    async def cb_setting(call, state: FSMContext):
         if call.data.startswith("rot:set:"):
             key = call.data.split(":", 2)[2]
             back = "m:rotation"
@@ -694,6 +729,8 @@ def build_router(rt) -> Router:
 
     @router.message(W.setting_value)
     async def w_setting(m: Message, state: FSMContext):
+        if await nav_dispatch(m, state):
+            return
         data = await state.get_data()
         key, back = data["key"], data.get("back", "m:settings")
         val = (m.text or "").strip()
@@ -721,14 +758,12 @@ def build_router(rt) -> Router:
         )
         return text, kb
 
-    @router.callback_query(F.data == "m:proxy")
-    async def cb_proxy(call: CallbackQuery):
+    async def cb_proxy(call):
         text, kb = await proxy_menu()
         await reply(call, text, kb)
         await call.answer()
 
-    @router.callback_query(F.data == "proxy:add")
-    async def cb_proxy_add(call: CallbackQuery, state: FSMContext):
+    async def cb_proxy_add(call, state: FSMContext):
         await state.set_state(W.proxy_paste)
         await reply(call, "➕ Paste proxy lines, one per line:\n"
                           "<code>host:port</code>\n<code>host:port:user:pass</code>\n"
@@ -738,6 +773,8 @@ def build_router(rt) -> Router:
 
     @router.message(W.proxy_paste)
     async def w_proxy_paste(m: Message, state: FSMContext):
+        if await nav_dispatch(m, state):
+            return
         urls = parse_proxy_blob(m.text or "")
         if not urls:
             await m.answer("Couldn't parse any proxies. Example: host:port or user:pass@host:port\n"
@@ -754,14 +791,15 @@ def build_router(rt) -> Router:
         await m.answer(f"🧪 <b>Proxy test</b>\n✅ OK: {res['ok']} · ❌ Failed: {res['fail']} of {res['total']}",
                        reply_markup=kbd([btn("⬅️ Proxies", "m:proxy")]))
 
-    @router.callback_query(F.data == "proxy:url")
-    async def cb_proxy_url(call: CallbackQuery, state: FSMContext):
+    async def cb_proxy_url(call, state: FSMContext):
         await state.set_state(W.proxy_url)
         await reply(call, "🔗 Send the URL of a proxy list (plain text, one proxy per line).\n/cancel to cancel.")
         await call.answer()
 
     @router.message(W.proxy_url)
     async def w_proxy_url(m: Message, state: FSMContext):
+        if await nav_dispatch(m, state):
+            return
         url = (m.text or "").strip()
         if not url.startswith(("http://", "https://")):
             await m.answer("Send a valid http(s) URL or /cancel.")
@@ -788,23 +826,20 @@ def build_router(rt) -> Router:
         await m.answer(f"🧪 <b>Proxy test</b>\n✅ OK: {res['ok']} · ❌ Failed: {res['fail']} of {res['total']}",
                        reply_markup=kbd([btn("⬅️ Proxies", "m:proxy")]))
 
-    @router.callback_query(F.data == "proxy:test")
-    async def cb_proxy_test(call: CallbackQuery):
+    async def cb_proxy_test(call):
         await call.answer("Testing proxies…")
         test_url = await db.get_setting(rt.bot_id, "proxy_test_url", "https://api.ipify.org?format=json")
         res = await mgr.test_all_proxies(rt.http, test_url)
         await call.message.answer(f"🧪 <b>Proxy test</b>\n✅ OK: {res['ok']} · ❌ Failed: {res['fail']} of {res['total']}",
                                   reply_markup=kbd([btn("⬅️ Proxies", "m:proxy")]))
 
-    @router.callback_query(F.data == "proxy:clean")
-    async def cb_proxy_clean(call: CallbackQuery):
+    async def cb_proxy_clean(call):
         n = await db.clear_dead_proxies(rt.bot_id, 3)
         await call.answer(f"Removed {n} dead proxies", show_alert=True)
         text, kb = await proxy_menu()
         await reply(call, text, kb)
 
-    @router.callback_query(F.data.startswith("proxy:list:"))
-    async def cb_proxy_list(call: CallbackQuery):
+    async def cb_proxy_list(call):
         page = int(call.data.split(":")[2] or 0)
         prs = await db.list_proxies(rt.bot_id)
         per = 10
@@ -822,12 +857,11 @@ def build_router(rt) -> Router:
         if (page + 1) * per < len(prs):
             nav.append(btn("Next ➡️", f"proxy:list:{page + 1}"))
         kbrows = ([nav] if nav else []) + [[btn("⬅️ Proxies", "m:proxy")]]
-        await reply(call, "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=kbrows))
+        await reply(call, "\n".join(lines), kbd(*kbrows))
         await call.answer()
 
     # ---------------------------------------------------------- email inbox
-    @router.callback_query(F.data == "inbox:new")
-    async def cb_inbox_new(call: CallbackQuery):
+    async def cb_inbox_new(call):
         await call.answer("Creating inbox…")
         try:
             inbox = await rt.services.create_email()
@@ -839,17 +873,16 @@ def build_router(rt) -> Router:
             f"📬 <b>New inbox</b>\n<code>{esc(inbox['address'])}</code>\n\n"
             f"Tap “Check inbox” to look for messages.", reply_markup=kbd([btn("⬅️ Email", "m:email")]))
 
-    @router.callback_query(F.data == "inbox:list")
-    async def cb_inbox_list(call: CallbackQuery):
+    async def cb_inbox_list(call):
         rows = await db.list_inboxes(rt.bot_id, 10)
         if not rows:
             await reply(call, "📁 No saved inboxes yet.", kbd([btn("📬 Create inbox", "inbox:new")],
                                                                [btn("⬅️ Email", "m:email")]))
             await call.answer()
             return
-        kbrows = [[btn(f"📬 {r['address']}", f"inbox:view:{r['id']}")] for r in rows]
+        kbrows = [[btn(f"📬 {r['address']} #{r['id']}", f"inbox:view:{r['id']}")] for r in rows]
         kbrows.append([btn("⬅️ Email", "m:email")])
-        await reply(call, "📁 <b>Recent inboxes</b>", InlineKeyboardMarkup(inline_keyboard=kbrows))
+        await reply(call, "📁 <b>Recent inboxes</b>", kbd(*kbrows))
         await call.answer()
 
     async def show_inbox(inbox_id: int):
@@ -868,22 +901,20 @@ def build_router(rt) -> Router:
         for i, m in enumerate(msgs[:10]):
             lines.append(f"{i + 1}. {esc(str(m.get('subject') or '(no subject)')[:80])} — "
                          f"{esc(str(m.get('from') or '')[:40])}")
-            kbrows.append([btn(f"📩 {str(m.get('subject') or '(no subject)')[:40]}",
+            kbrows.append([btn(f"📩 {i + 1}. {str(m.get('subject') or '(no subject)')[:36]}",
                                f"inbox:msg:{inbox_id}:{i}")])
         if not msgs:
             lines.append("No messages yet.")
-        kbrows.append([btn("🔁 Refresh", f"inbox:view:{inbox_id}"), btn("⬅️ Email", "m:email")])
-        return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=kbrows)
+        kbrows.append([btn("🔁 Refresh inbox", f"inbox:view:{inbox_id}"), btn("⬅️ Email", "m:email")])
+        return "\n".join(lines), kbd(*kbrows)
 
-    @router.callback_query(F.data.startswith("inbox:view:"))
-    async def cb_inbox_view(call: CallbackQuery):
+    async def cb_inbox_view(call):
         inbox_id = int(call.data.split(":")[2])
         text, kb = await show_inbox(inbox_id)
         await reply(call, text, kb)
         await call.answer()
 
-    @router.callback_query(F.data.startswith("inbox:msg:"))
-    async def cb_inbox_msg(call: CallbackQuery):
+    async def cb_inbox_msg(call):
         _, _, inbox_id, idx = call.data.split(":")
         inbox_id, idx = int(inbox_id), int(idx)
         ids = rt.msg_cache.get(str(inbox_id), [])
@@ -913,22 +944,20 @@ def build_router(rt) -> Router:
             uname = f"@{rec['username']}" if rec["username"] else f"bot #{rec['id']}"
             mark = "🟢" if running else "⚪"
             lines.append(f"{mark} {esc(uname)} · admin <code>{rec['admin_id']}</code> · #{rec['id']}")
-            kbrows.append([btn(f"{mark} {uname}", f"bots:view:{rec['id']}")])
+            kbrows.append([btn(f"{mark} {uname} #{rec['id']}", f"bots:view:{rec['id']}")])
         if not bots:
             lines.append("No bots yet.")
         lines.append("\nAdd another bot with just its token + admin id.")
         kbrows.append([btn("➕ Add another bot", "bots:add")])
         kbrows.append([btn("⬅️ Menu", "m:menu")])
-        return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=kbrows)
+        return "\n".join(lines), kbd(*kbrows)
 
-    @router.callback_query(F.data == "m:bots")
-    async def cb_bots(call: CallbackQuery):
+    async def cb_bots(call):
         text, kb = await bots_menu()
         await reply(call, text, kb)
         await call.answer()
 
-    @router.callback_query(F.data == "bots:add")
-    async def cb_bots_add(call: CallbackQuery, state: FSMContext):
+    async def cb_bots_add(call, state: FSMContext):
         await state.set_state(W.bot_token)
         await reply(call, "➕ Send the <b>bot token</b> from @BotFather\n(e.g. <code>1234567:AA...</code>)\n\n"
                           "/cancel to cancel.")
@@ -936,6 +965,8 @@ def build_router(rt) -> Router:
 
     @router.message(W.bot_token)
     async def w_bot_token(m: Message, state: FSMContext):
+        if await nav_dispatch(m, state):
+            return
         token = (m.text or "").strip()
         username, err = await hub.validate_token(token)
         if err:
@@ -949,6 +980,8 @@ def build_router(rt) -> Router:
 
     @router.message(W.bot_admin)
     async def w_bot_admin(m: Message, state: FSMContext):
+        if await nav_dispatch(m, state):
+            return
         txt = (m.text or "").strip()
         if not txt.isdigit():
             await m.answer("Admin id must be a number. Try again or /cancel.")
@@ -964,8 +997,7 @@ def build_router(rt) -> Router:
                        f"Open it in Telegram and send /start.", reply_markup=kbd([btn("⬅️ Bots", "m:bots")],
                                                                                 [btn("⬅️ Menu", "m:menu")]))
 
-    @router.callback_query(F.data.startswith("bots:view:"))
-    async def cb_bot_view(call: CallbackQuery):
+    async def cb_bot_view(call):
         bid = int(call.data.split(":")[2])
         rec = await db.get_bot(bid)
         if not rec:
@@ -978,7 +1010,7 @@ def build_router(rt) -> Router:
                 f"Provider counts: captcha {sum(1 for p in await db.list_providers(bid, 'captcha'))} · "
                 f"email {sum(1 for p in await db.list_providers(bid, 'email'))}")
         kb = kbd([btn("⏹ Stop" if running else "▶️ Start", f"bots:toggle:{bid}")],
-                 [btn("🗑 Delete", f"bots:del:{bid}")],
+                 [btn("🗑 Delete bot", f"bots:del:{bid}")],
                  [btn("⬅️ Bots", "m:bots")])
         await reply(call, text, kb)
         await call.answer()
@@ -991,8 +1023,7 @@ def build_router(rt) -> Router:
         await asyncio.sleep(0.7)
         await hub.remove(bid)
 
-    @router.callback_query(F.data.startswith("bots:toggle:"))
-    async def cb_bot_toggle(call: CallbackQuery):
+    async def cb_bot_toggle(call):
         bid = int(call.data.split(":")[2])
         rec = await db.get_bot(bid)
         if not rec:
@@ -1009,19 +1040,17 @@ def build_router(rt) -> Router:
             await call.message.answer(f"▶️ Started @{esc(rec.get('username') or bid)}.",
                                       reply_markup=kbd([btn("⬅️ Bots", "m:bots")]))
 
-    @router.callback_query(F.data.startswith("bots:del:"))
-    async def cb_bot_del(call: CallbackQuery):
+    async def cb_bot_del(call):
         bid = int(call.data.split(":")[2])
         rec = await db.get_bot(bid)
         if not rec:
             await call.answer("Bot not found", show_alert=True)
             return
         await reply(call, f"🗑 Delete bot @{esc(rec.get('username') or bid)} and all its providers?",
-                    kbd([btn("✅ Yes, delete", f"bots:delok:{bid}")], [btn("⬅️ Cancel", f"bots:view:{bid}")]))
+                    kbd([btn("✅ Yes, delete bot", f"bots:delok:{bid}")], [btn("⬅️ Keep bot", f"bots:view:{bid}")]))
         await call.answer()
 
-    @router.callback_query(F.data.startswith("bots:delok:"))
-    async def cb_bot_delok(call: CallbackQuery):
+    async def cb_bot_delok(call):
         bid = int(call.data.split(":")[2])
         await call.answer("Deleted")
         if bid == rt.bot_id:
@@ -1032,13 +1061,82 @@ def build_router(rt) -> Router:
             text, kb = await bots_menu()
             await call.message.answer("🗑 Deleted.\n\n" + text, reply_markup=kb)
 
-    # ---------------------------------------------------------- fallbacks
-    @router.callback_query()
-    async def cb_fallback(call: CallbackQuery):
-        await call.answer()
+    # ---------------------------------------------------------- reply-button routing
+    class _Call:
+        """Reply-button tap ko purane callback jaisa interface deta hai."""
+
+        def __init__(self, m: Message, data: str):
+            self.message = m
+            self.data = data
+            self.from_user = m.from_user
+
+        async def answer(self, text: str = "", show_alert: bool = False):
+            if text:
+                await self.message.answer(frame(text))
+
+    async def nav_dispatch(m: Message, state: FSMContext) -> bool:
+        """Button label -> action. True matlab message handle ho gaya."""
+        data = BTN_MAP.get((m.text or "").strip())
+        if not data:
+            return False
+        call = _Call(m, data)
+        exact = {
+            "m:menu": lambda: cb_menu(call, state),
+            "m:status": lambda: cb_status(call),
+            "m:captcha": lambda: cb_list(call),
+            "m:email": lambda: cb_list(call),
+            "m:logs": lambda: cb_logs(call),
+            "m:testall": lambda: cb_testall(call),
+            "m:rotation": lambda: cb_rotation(call),
+            "m:settings": lambda: cb_settings(call),
+            "m:proxy": lambda: cb_proxy(call),
+            "m:bots": lambda: cb_bots(call),
+            "m:help": lambda: cmd_help(m),
+            "rot:toggle_alert": lambda: cb_rot_toggle_alert(call),
+            "proxy:add": lambda: cb_proxy_add(call, state),
+            "proxy:url": lambda: cb_proxy_url(call, state),
+            "proxy:test": lambda: cb_proxy_test(call),
+            "proxy:clean": lambda: cb_proxy_clean(call),
+            "inbox:new": lambda: cb_inbox_new(call),
+            "inbox:list": lambda: cb_inbox_list(call),
+            "bots:add": lambda: cb_bots_add(call, state),
+        }
+        if data in exact:
+            await exact[data]()
+            return True
+        prefix = [
+            ("p:add:", lambda: cb_add(call)),
+            ("p:new:", lambda: cb_new(call, state)),
+            ("p:view:", lambda: cb_view(call)),
+            ("p:toggle:", lambda: cb_toggle(call)),
+            ("p:up:", lambda: cb_up(call)),
+            ("p:down:", lambda: cb_down(call)),
+            ("p:delok:", lambda: cb_delok(call)),
+            ("p:del:", lambda: cb_del(call)),
+            ("p:editcfg:", lambda: cb_editcfg(call, state)),
+            ("p:edit:", lambda: cb_edit(call, state)),
+            ("t:", lambda: cb_test(call)),
+            ("rot:mode:", lambda: cb_rot_mode(call)),
+            ("rot:set:", lambda: cb_setting(call, state)),
+            ("set:", lambda: cb_setting(call, state)),
+            ("proxy:list:", lambda: cb_proxy_list(call)),
+            ("inbox:msg:", lambda: cb_inbox_msg(call)),
+            ("inbox:view:", lambda: cb_inbox_view(call)),
+            ("bots:view:", lambda: cb_bot_view(call)),
+            ("bots:toggle:", lambda: cb_bot_toggle(call)),
+            ("bots:delok:", lambda: cb_bot_delok(call)),
+            ("bots:del:", lambda: cb_bot_del(call)),
+        ]
+        for pre, fn in prefix:
+            if data.startswith(pre):
+                await fn()
+                return True
+        return False
 
     @router.message()
-    async def msg_fallback(m: Message):
-        await m.answer("Use /start to open the panel.")
+    async def msg_fallback(m: Message, state: FSMContext):
+        if await nav_dispatch(m, state):
+            return
+        await m.answer(frame("Use /start to open the panel."), reply_markup=main_kb())
 
     return router
