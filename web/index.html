@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Provider Manager — Setup</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI",
+    Roboto, Helvetica, Arial, sans-serif;
+    background: radial-gradient(1200px 600px at 10% -10%, #1e3a5f 0%, transparent 60%),
+                radial-gradient(1000px 600px at 110% 110%, #3b1d5a 0%, transparent 55%),
+                #0b1020;
+    color: #e7ecf5; padding: 28px 16px 60px;
+  }
+  .wrap { max-width: 760px; margin: 0 auto; }
+  h1 { font-size: 26px; margin: 0 0 4px; letter-spacing: -0.02em; }
+  .sub { color: #8ea0bd; font-size: 14px; margin-bottom: 22px; }
+  .card {
+    background: rgba(20, 28, 48, .82); border: 1px solid rgba(120, 150, 220, .22);
+    border-radius: 16px; padding: 20px; margin-bottom: 18px;
+    box-shadow: 0 12px 40px rgba(0, 0, 0, .35);
+  }
+  .card h2 { font-size: 16px; margin: 0 0 14px; font-weight: 600; color: #c9d7f2; }
+  label { display: block; font-size: 13px; color: #9fb0cd; margin: 12px 0 6px; }
+  input {
+    width: 100%; padding: 12px 14px; border-radius: 10px; border: 1px solid #2b3a5c;
+    background: #0c1426; color: #e7ecf5; font-size: 14px; outline: none;
+  }
+  input:focus { border-color: #5b8cff; box-shadow: 0 0 0 3px rgba(91, 140, 255, .18); }
+  button {
+    cursor: pointer; border: 0; border-radius: 10px; padding: 12px 18px;
+    font-size: 14px; font-weight: 600; color: #fff;
+    background: linear-gradient(135deg, #4f7cff, #7a4dff);
+    margin-top: 16px; transition: opacity .15s, transform .05s;
+  }
+  button:hover { opacity: .92; }
+  button:active { transform: translateY(1px); }
+  button.ghost { background: #1c2942; border: 1px solid #2f4268; color: #c6d4ef; padding: 7px 12px;
+    font-size: 12px; margin: 0; }
+  button.danger { background: #4a1f2b; border: 1px solid #7a2e42; color: #ffc5d2; padding: 7px 12px;
+    font-size: 12px; margin: 0; }
+  .hint { font-size: 12.5px; color: #7f92b3; margin-top: 10px; line-height: 1.55; }
+  .hint code { background: #0c1426; padding: 1px 5px; border-radius: 4px; color: #a9c1ff; }
+  .msg { margin-top: 12px; font-size: 13.5px; white-space: pre-wrap; }
+  .msg.ok { color: #7ee2a8; }
+  .msg.err { color: #ff8f9e; }
+  .bot {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 12px 14px; border-radius: 12px; background: #0e1729;
+    border: 1px solid #223354; margin-top: 10px; flex-wrap: wrap;
+  }
+  .bot .who { font-size: 14px; }
+  .bot .who small { color: #7f92b3; display: block; margin-top: 2px; }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 7px; }
+  .dot.on { background: #38d996; box-shadow: 0 0 10px #38d99699; }
+  .dot.off { background: #5b6b88; }
+  .actions { display: flex; gap: 6px; }
+  .empty { color: #6d7f9d; font-size: 13px; padding: 8px 0; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Provider Manager <span style="font-weight:400;color:#8ea0bd">setup</span></h1>
+  <div class="sub">Paste a Telegram bot token + your admin user id and the bot goes live right away.
+    Everything else (captcha solvers, email providers, proxies, rotation) is managed inside the bot.</div>
+
+  <div class="card">
+    <h2>Start a bot</h2>
+    <label for="token">Telegram bot token</label>
+    <input id="token" type="text" placeholder="123456789:AAH... from @BotFather" autocomplete="off" spellcheck="false">
+    <label for="admin">Admin user ID</label>
+    <input id="admin" type="text" placeholder="e.g. 123456789 (numeric Telegram user id)" autocomplete="off" spellcheck="false">
+    <label for="pw" id="pwLabel" style="display:none">Panel password</label>
+    <input id="pw" type="password" placeholder="panel password" style="display:none" autocomplete="off">
+    <button id="go">🚀 Start bot</button>
+    <div id="msg" class="msg"></div>
+    <div class="hint">Where to get them: <b>token</b> → @BotFather → /newbot ·
+      <b>user id</b> → send any message to @userinfobot in Telegram.</div>
+  </div>
+
+  <div class="card">
+    <h2>Running bots</h2>
+    <div id="bots" class="empty">Loading…</div>
+    <button class="ghost" id="refresh" style="margin-top:14px">↻ Refresh</button>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let needPw = false;
+
+function headers(json) {
+  const h = {};
+  if (json) h["Content-Type"] = "application/json";
+  if ($("pw").value) h["X-Web-Key"] = $("pw").value;
+  return h;
+}
+
+function showMsg(text, cls) {
+  const el = $("msg");
+  el.textContent = text;
+  el.className = "msg " + (cls || "");
+}
+
+async function api(path, opts) {
+  const res = await fetch(path, opts);
+  let data = {};
+  try { data = await res.json(); } catch (e) {}
+  if (res.status === 401) {
+    needPw = true;
+    $("pw").style.display = "block";
+    $("pwLabel").style.display = "block";
+  }
+  return { res, data };
+}
+
+async function loadBots() {
+  const { res, data } = await api("/api/bots");
+  const box = $("bots");
+  if (!res.ok) { box.innerHTML = '<div class="empty">' + (data.error || "Failed to load") + "</div>"; return; }
+  const bots = data.bots || [];
+  if (!bots.length) { box.innerHTML = '<div class="empty">No bots yet — add one above.</div>'; return; }
+  box.innerHTML = "";
+  for (const b of bots) {
+    const div = document.createElement("div");
+    div.className = "bot";
+    const uname = b.username ? "@" + b.username : "bot #" + b.id;
+    div.innerHTML = `<div class="who"><span class="dot ${b.running ? "on" : "off"}"></span>
+        <b>${uname}</b><small>admin ${b.admin_id} · id ${b.id} · ${b.running ? "running" : "stopped"}</small></div>
+      <div class="actions">
+        ${b.running ? `<button class="ghost" data-act="stop" data-id="${b.id}">Stop</button>`
+                    : `<button class="ghost" data-act="start" data-id="${b.id}">Start</button>`}
+        <button class="danger" data-act="del" data-id="${b.id}">Delete</button>
+      </div>`;
+    box.appendChild(div);
+  }
+  box.querySelectorAll("button[data-act]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = btn.dataset.id, act = btn.dataset.act;
+      if (act === "del") {
+        if (!confirm("Delete this bot and its providers?")) return;
+        await api("/api/bots/" + id, { method: "DELETE", headers: headers(false) });
+      } else {
+        await api("/api/bots/" + id + "/" + act, { method: "POST", headers: headers(false) });
+      }
+      loadBots();
+    });
+  });
+}
+
+$("go").addEventListener("click", async () => {
+  const token = $("token").value.trim();
+  const admin = $("admin").value.trim();
+  if (!token || !admin) { showMsg("Both token and admin id are required.", "err"); return; }
+  showMsg("Starting…", "");
+  const { res, data } = await api("/api/bots", {
+    method: "POST", headers: headers(true),
+    body: JSON.stringify({ token, admin_id: admin })
+  });
+  if (data.ok) {
+    showMsg("Bot @" + (data.bot.username || "") + " is live! Open it in Telegram and send /start.", "ok");
+    $("token").value = "";
+    loadBots();
+  } else {
+    showMsg(data.error || "Failed to start bot.", "err");
+  }
+});
+
+$("refresh").addEventListener("click", loadBots);
+$("pw").addEventListener("change", loadBots);
+
+loadBots().then(() => {
+  if (needPw) showMsg("This panel is password protected — enter the password above.", "err");
+});
+</script>
+</body>
+</html>
