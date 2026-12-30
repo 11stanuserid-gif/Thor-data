@@ -290,7 +290,7 @@ class ArkoseSolverAdapter(CaptchaAdapter):
     Config (optional): {"captcha_type": "turnstile"} — default turnstile.
     """
     adapter = "arkose"
-    label = "🧩 Arkose Solver (apna solver)"
+    label = "🧩 Arkose Solver"
     default_base = "https://front-door-production-8a1345e8.up.railway.app"
 
     def _base(self, p):

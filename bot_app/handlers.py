@@ -56,7 +56,7 @@ def _style(text: str, data: str) -> str:
     if any(w in t for w in ("delete", "cancel", "stop")) or ":del" in data:
         return "danger"
     if any(w in t for w in ("add", "test", "run", "create", "start",
-                            "yes", "auto-detect", "import", "toggle")):
+                            "yes", "auto-detect", "import", "toggle", "arkose solver")):
         return "success"
     return "primary"
 
@@ -193,8 +193,11 @@ def build_router(rt) -> Router:
         )
 
     def adapter_kb(ptype: str) -> ReplyKeyboardMarkup:
-        rows = [[btn("✨ Auto-detect", f"p:new:{ptype}:auto")]]
-        names = (["arkose", "capsolver", "anticaptcha", "capmonster", "twocaptcha"]
+        rows = []
+        if ptype == "captcha":
+            rows.append([btn("🧩 Arkose Solver", "p:new:captcha:arkose")])
+        rows.append([btn("✨ Auto-detect", f"p:new:{ptype}:auto")])
+        names = (["capsolver", "anticaptcha", "capmonster", "twocaptcha"]
                  if ptype == "captcha" else ["mailtm", "onesecmail"])
         for n in names:
             cls = (CAPTCHA_ADAPTERS if ptype == "captcha" else EMAIL_ADAPTERS).get(n)
@@ -217,7 +220,7 @@ def build_router(rt) -> Router:
                 "🟡" if r["enabled"] else "⚪")
             kb_rows.append([btn(f"{st} {r['name']} · {r['adapter']} #{r['id']}", f"p:view:{r['id']}")])
         if ptype == "captcha":
-            kb_rows.append([btn("🧩 Arkose Solver lagao", "p:new:captcha:arkose")])
+            kb_rows.append([btn("🧩 Arkose Solver", "p:new:captcha:arkose")])
         if ptype == "email":
             kb_rows.append([btn("📬 Create inbox", "inbox:new"), btn("📁 My inboxes", "inbox:list")])
         kb_rows.append([btn(f"➕ Add {ptype}", f"p:add:{ptype}")])
