@@ -1140,3 +1140,28 @@ def build_router(rt) -> Router:
         await m.answer(frame("Use /start to open the panel."), reply_markup=main_kb())
 
     return router
+
+
+def build_public_router(rt) -> Router:
+    """Non-admin ke liye diagnostic router.
+
+    Admin router IsAdmin filter se band hai; agar admin_id galat dala
+    gaya ho to bot pehle bilkul chup rehta tha aur user ko wajah hi
+    nahi milti thi. Ye router admin router ke BAAD lagta hai, isliye
+    sirf non-admin messages yahan aate hain — bot wajah + sahi ID
+    bata deta hai, panel ka koi data nahi khulta.
+    """
+    router = Router()
+
+    @router.message()
+    async def not_admin(m: Message):
+        uid = m.from_user.id if m.from_user else "?"
+        await m.answer(frame(
+            "⛔ <b>Admin ID match nahi ho raha</b>\n"
+            f"• {sc('tumhari telegram id')}: <code>{uid}</code>\n"
+            f"• {sc('bot me saved admin id')}: <code>{rt.admin_id}</code>\n\n"
+            "Web panel me is bot ki admin ID apni upar wali ID se "
+            "badlo, phir /start bhejo — panel khul jayega."
+        ))
+
+    return router

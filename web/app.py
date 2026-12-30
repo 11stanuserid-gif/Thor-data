@@ -85,6 +85,32 @@ def create_app(hub, db):
         await hub.stop(bot_id)
         return {"ok": True}
 
+    @app.patch("/api/bots/{bot_id}/admin")
+    async def set_admin(bot_id: int, request: Request):
+        """Galat admin ID fix karo — bot restart hoke nayi ID se chalega."""
+        if not authorized(request):
+            return deny()
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse({"ok": False, "error": "Invalid JSON body."}, status_code=400)
+        admin = str(body.get("admin_id") or "").strip()
+        if not admin.isdigit():
+            return JSONResponse(
+                {"ok": False, "error": "Numeric admin id is required."}, status_code=400)
+        rec = await db.get_bot(bot_id)
+        if not rec:
+            return JSONResponse({"ok": False, "error": "Bot not found."}, status_code=404)
+        await db.set_bot_admin(bot_id, int(admin))
+        if hub.status_of(bot_id):
+            await hub.stop(bot_id)
+            await hub.start(bot_id)
+        rec = await db.get_bot(bot_id)
+        return {"ok": True, "bot": {
+            "id": rec["id"], "username": rec.get("username") or "",
+            "admin_id": rec["admin_id"], "running": hub.status_of(rec["id"]),
+        }}
+
     @app.delete("/api/bots/{bot_id}")
     async def delete_bot(bot_id: int, request: Request):
         if not authorized(request):

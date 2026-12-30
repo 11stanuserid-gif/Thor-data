@@ -47,11 +47,13 @@ class BotRuntime:
     async def start(self):
         if self.running:
             return
-        from bot_app.handlers import build_router
+        from bot_app.handlers import build_public_router, build_router
         self.http = aiohttp.ClientSession()
         self.dp = Dispatcher(storage=MemoryStorage())
         self.dp["rt"] = self
         self.dp.include_router(build_router(self))
+        # Non-admin diagnostic (admin ID galat ho to bot chup na rahe)
+        self.dp.include_router(build_public_router(self))
         self.running = True
         self._tasks.append(asyncio.create_task(self._poll_loop()))
         self._tasks.append(asyncio.create_task(self._health_loop()))
