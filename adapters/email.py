@@ -113,8 +113,6 @@ class MailTmAdapter(EmailAdapter):
             except Exception as e:
                 last = str(e)
         raise ProviderError(
-            "Email service abhi domain nahi de raha — thodi der baad "
-            f"dobara try karo. ({last})" if last else
             "Email service abhi domain nahi de raha — thodi der baad dobara try karo.")
 
     async def _create_on(self, session, base) -> dict:
@@ -145,8 +143,6 @@ class MailTmAdapter(EmailAdapter):
             except Exception as e:
                 last = str(e)
         raise ProviderError(
-            "Random email abhi nahi ban paya — email service down lag raha "
-            f"hai, thodi der baad dobara try karo. ({last})" if last else
             "Random email abhi nahi ban paya — thodi der baad dobara try karo.")
 
     def _inbox_base(self, p, inbox):

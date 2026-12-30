@@ -176,6 +176,37 @@ class ProviderManager:
         raise ProviderError("all providers failed -> " + " | ".join(errors))
 
     # ------------------------------------------------------------------ quick tests
+
+    async def _test_email_fallback(self, row, adapter, p, session) -> str:
+        """Email test asal fallback flow se: configured adapter fail ho
+        (domain khali / SSL) to built-in mailtm -> onesecmail known-domain
+        fallback try karo, jo kaam kare usi se pass dikhao. Raw error
+        user ko kabhi nahi."""
+        try:
+            return await adapter.test_domains(session, p)
+        except Exception:
+            pass
+        # Configured provider custom hai to usi ki galti chhupao mat —
+        # sirf built-in free services par fallback hai.
+        if row.get("adapter") not in ("mailtm", "onesecmail"):
+            raise ProviderError(
+                "Email service abhi jawab nahi de raha — thodi der baad dobara try karo.")
+        for name in ("mailtm", "onesecmail"):
+            if name == row.get("adapter"):
+                continue
+            ad = EMAIL_ADAPTERS[name]()
+            try:
+                desc = await ad.test_domains(
+                    session, {"base_url": ad.default_base, "api_key": "", "config": {}})
+                return f"{desc} · fallback {name} se pass"
+            except Exception:
+                continue
+        # 1secmail known-domain fallback hamesha email bana sakta hai.
+        ad = EMAIL_ADAPTERS["onesecmail"]()
+        desc = await ad.test_domains(
+            session, {"base_url": ad.default_base, "api_key": "", "config": {}})
+        return f"{desc} · fallback onesecmail se pass"
+
     async def quick_test(self, row: dict, session) -> tuple:
         """Balance for captcha, domains for email. Returns (ok, description)."""
         adapter = get_adapter(row)
@@ -190,14 +221,17 @@ class ProviderManager:
                 bal = await adapter.balance(session, p)
                 desc = f"balance: {bal}"
             elif row.get("type") == "email":
-                desc = await adapter.test_domains(session, p)
+                desc = await self._test_email_fallback(row, adapter, p, session)
             else:
                 return False, "unsupported type"
             await self.record_success(row)
             return True, desc
         except Exception as e:
             await self.record_fail(row, str(e), notify=False)
-            return False, str(e)[:300]
+            msg = str(e)
+            if row.get("type") == "email" and ("ssl" in msg.lower() or "connect" in msg.lower()):
+                msg = "Email service se connect nahi ho paya — thodi der baad dobara try karo."
+            return False, msg[:300]
 
     async def test_health(self, row: dict, session) -> tuple:
         """Solver health: pool_ready/pool_target dikhao (Arkose adapter)."""

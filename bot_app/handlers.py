@@ -177,6 +177,7 @@ def build_router(rt) -> Router:
             [btn("🔄 Rotation", "m:rotation"), btn("🧪 Test all", "m:testall")],
             [btn("🤖 Bots", "m:bots"), btn("⚙️ Settings", "m:settings")],
             [btn("📜 Logs", "m:logs"), btn("❓ Help", "m:help")],
+            [btn("🧪 Creation Test", "m:creation"), btn("🌍 Sites / Endpoints", "m:sites")],
         )
 
     async def main_text() -> str:
@@ -358,6 +359,109 @@ def build_router(rt) -> Router:
         lines.append(f"🔄 Rotation: <b>{esc(mode)}</b>")
         await reply(call, "\n".join(lines), kbd([btn("🔁 Refresh status", "m:status")], [btn("⬅️ Menu", "m:menu")]))
         await call.answer()
+
+
+    async def cb_sites(call):
+        """Main kaam: kaunsi sites/endpoints lage hain, sab ek jagah."""
+        provs = await db.list_providers(rt.bot_id)
+        proxies = await db.list_proxies(rt.bot_id)
+        test_page = await db.get_setting(rt.bot_id, "test_pageurl", "")
+        proxy_url = await db.get_setting(rt.bot_id, "proxy_test_url", "")
+        lines = ["🌍 <b>Sites / Endpoints</b>", "",
+                 "<b>🧩 Captcha sites</b>",
+                 "• Arkose Solver (apna): <code>front-door-production-8a1345e8.up.railway.app</code> — POST /solve · GET /health",
+                 "• 2Captcha/RuCaptcha: <code>2captcha.com</code> — /in.php · /res.php",
+                 "• CapSolver: <code>api.capsolver.com</code> — /createTask · /getTaskResult · /getBalance",
+                 "• AntiCaptcha: <code>api.anti-captcha.com</code> — /createTask · /getTaskResult · /getBalance",
+                 "• CapMonster: <code>api.capmonster.cloud</code> — /createTask · /getTaskResult · /getBalance",
+                 "• Custom HTTP: apna JSON config (balance/solve/poll)",
+                 "", "<b>📧 Email sites</b>",
+                 "• mail.tm: <code>api.mail.tm</code> — /domains · /accounts · /token · /messages",
+                 "• mail.gw: <code>api.mail.gw</code> — /domains · /accounts · /token · /messages",
+                 "• 1secmail: <code>1secmail.com/api/v1</code> — getDomainList · genRandomMailbox · getMessages · readMessage",
+                 "• Custom HTTP: apna JSON config (domains/create/messages/read)",
+                 "", "<b>🌐 Proxy / test sites</b>",
+                 f"• Proxy test: <code>{esc(proxy_url)}</code>",
+                 f"• Captcha test page: <code>{esc(test_page)}</code>",
+                 "", "<b>🖥 Web panel endpoints</b>",
+                 "• GET / · GET /api/health · GET/POST /api/bots · start/stop/delete",
+                 "", "<b>✅ Abhi configured</b>"]
+        if provs:
+            for r in provs:
+                mark = "🟢" if r["enabled"] else "⚪"
+                lines.append(f"{mark} {esc(r['type'])} · {esc(r['name'])} ({esc(r['adapter'])}) — <code>{esc(r['base_url'] or 'default')}</code>")
+        else:
+            lines.append("• Koi provider add nahi hai — Captcha/Email se add karo, endpoints upar ready hain.")
+        lines.append(f"• 🌐 Proxies: {len(proxies)} configured")
+        await reply(call, "\n".join(lines),
+                    kbd([btn("🧪 Creation Test", "m:creation")], [btn("⬅️ Menu", "m:menu")]))
+        await call.answer()
+
+    async def cb_creation(call):
+        """Ek tap par poora creation flow test, step-by-step result."""
+        await call.answer("Creation test chal raha hai…")
+        lines = ["🧪 <b>Creation Test</b>", ""]
+        passed = failed = 0
+        # 1) Random email
+        try:
+            inbox = await rt.services.create_email()
+            lines.append(f"✅ 1. Random email bana: <code>{esc(inbox.get('address',''))}</code>")
+            passed += 1
+        except Exception:
+            lines.append("❌ 1. Random email nahi bana — email services down lag rahi hain, thodi der baad try karo.")
+            failed += 1
+        # 2) Captcha solver health
+        provs = await db.list_providers(rt.bot_id, "captcha")
+        enabled = [r for r in provs if r["enabled"]]
+        if not enabled:
+            lines.append("⚠️ 2. Captcha provider add nahi hai — Captcha > 🧩 Arkose Solver se lagao, API key daalo.")
+            failed += 1
+        else:
+            ok_any = False
+            for r in enabled:
+                ok, msg = await mgr.quick_test(r, rt.http)
+                if ok:
+                    lines.append(f"✅ 2. Captcha ({esc(r['name'])}): {esc(str(msg)[:120])}")
+                    ok_any = True
+                    break
+            if ok_any:
+                passed += 1
+            else:
+                lines.append("❌ 2. Captcha solver jawab nahi de raha — API key / pool check karo (Health button).")
+                failed += 1
+        # 3) Proxy check
+        proxies = await db.list_proxies(rt.bot_id)
+        if not proxies:
+            lines.append("⚠️ 3. Proxy ek bhi add nahi hai — Proxies se add karo.")
+            failed += 1
+        else:
+            test_url = await db.get_setting(rt.bot_id, "proxy_test_url", "https://api.ipify.org?format=json")
+            res = await mgr.test_all_proxies(rt.http, test_url)
+            mark = "✅" if res["ok"] else "❌"
+            lines.append(f"{mark} 3. Proxy: {res['ok']} OK · {res['fail']} fail / {res['total']} total")
+            if res["ok"]:
+                passed += 1
+            else:
+                failed += 1
+        # 4) Site endpoint check
+        test_page = await db.get_setting(rt.bot_id, "test_pageurl", "")
+        try:
+            async with rt.http.get(test_page, timeout=20) as r:
+                code = r.status
+            if code < 500:
+                lines.append(f"✅ 4. Site endpoint khula: <code>{esc(test_page)}</code> (HTTP {code})")
+                passed += 1
+            else:
+                lines.append(f"❌ 4. Site endpoint HTTP {code} de raha hai: <code>{esc(test_page)}</code>")
+                failed += 1
+        except Exception:
+            lines.append("❌ 4. Site endpoint se connect nahi ho paya — Settings me Test page URL check karo.")
+            failed += 1
+        lines.append("")
+        lines.append(f"<b>Result: {passed} pass · {failed} fail / 4</b>")
+        await call.message.answer(frame("\n".join(lines)),
+                                  reply_markup=kbd([btn("🧪 Creation Test", "m:creation")],
+                                                   [btn("⬅️ Menu", "m:menu")]))
 
     async def cb_list(call):
         ptype = "captcha" if call.data == "m:captcha" else "email"
@@ -1102,6 +1206,8 @@ def build_router(rt) -> Router:
             "m:email": lambda: cb_list(call),
             "m:logs": lambda: cb_logs(call),
             "m:testall": lambda: cb_testall(call),
+            "m:sites": lambda: cb_sites(call),
+            "m:creation": lambda: cb_creation(call),
             "m:rotation": lambda: cb_rotation(call),
             "m:settings": lambda: cb_settings(call),
             "m:proxy": lambda: cb_proxy(call),

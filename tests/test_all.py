@@ -423,3 +423,38 @@ async def test_email_empty_domains_fallback_and_clean_error():
                                  {"base_url": one.default_base, "api_key": "", "config": {}})
     assert box["address"].split("@")[1] in one.known_domains
     assert box["meta"]["login"] == box["address"].split("@")[0]
+
+
+async def test_email_quick_test_ssl_fallback(tmp_path):
+    """Test all: mail.tm/mail.gw SSL fail ho to 1secmail fallback se pass,
+    raw ssl error user ko nahi dikhega."""
+    import adapters.email as em
+    from db import Database
+    from manager import ProviderManager
+
+    class Resp:
+        def __init__(self, status, data):
+            self.status, self._data = status, data
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def json(self, content_type=None): return self._data
+        async def text(self): return json.dumps(self._data)
+
+    class SslSession:
+        def get(self, url, **kw):
+            if "mail.tm" in url or "mail.gw" in url:
+                raise ConnectionError("Cannot connect to host api.mail.gw:443 ssl:default")
+            return Resp(200, ["1secmail.com", "esiix.com"])
+
+    em._domain_cache.clear()
+    db = Database(str(tmp_path / "t.db"))
+    await db.init()
+    bot_id = await db.add_bot("123:TEST", 111, "testbot")
+    pid = await db.add_provider(bot_id, "email", "mailtm", "Hsbs",
+                                "https://api.mail.tm", "", {})
+    mgr = ProviderManager(db, bot_id)
+    row = await db.get_provider(pid)
+    ok, msg = await mgr.quick_test(row, SslSession())
+    assert ok, msg
+    assert "fallback" in msg and "ssl" not in msg.lower()
+    await db.close()
