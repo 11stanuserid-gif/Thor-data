@@ -323,3 +323,48 @@ async def test_services_flow(srv, tmp_path):
     token = await svc.solve_recaptcha("https://x.test", "sitekey")
     assert token == "TOKEN_TASKAPI"
     await db.close()
+
+
+async def test_arkose_adapter():
+    """Arkose solver adapter: health pool + POST /solve X-API-Key, key user deta hai."""
+    import json as _json
+
+    class Resp:
+        def __init__(s, status, data):
+            s.status, s._d = status, data
+        async def text(s):
+            return _json.dumps(s._d)
+        async def __aenter__(s):
+            return s
+        async def __aexit__(s, *a):
+            return False
+
+    class Sess:
+        def __init__(s):
+            s.calls = []
+        def get(s, url, timeout=None):
+            s.calls.append(("GET", url))
+            return Resp(200, {"status": "ok", "pool_ready": 2, "pool_target": 3})
+        def post(s, url, json=None, headers=None, timeout=None):
+            s.calls.append(("POST", url, json, (headers or {}).get("X-API-Key")))
+            return Resp(200, {"token": "TOK_ARKOSE", "status": "success"})
+
+    ad = CAPTCHA_ADAPTERS["arkose"]()
+    assert ad.default_base == "https://front-door-production-8a1345e8.up.railway.app"
+    sess = Sess()
+    p = {"base_url": "", "api_key": "USER_KEY", "config": {}}
+    health = await ad.health(sess, p)
+    assert health["pool_ready"] == 2
+    tok = await ad.solve_recaptcha(sess, p, "SK", "https://x.test/register")
+    assert tok == "TOK_ARKOSE"
+    post = [c for c in sess.calls if c[0] == "POST"][0]
+    assert post[1].endswith("/solve") and post[3] == "USER_KEY"
+    assert post[2] == {"type": "turnstile", "pageurl": "https://x.test/register",
+                       "sitekey": "SK", "sync": True}
+    # bina key solve nahi hoga, saaf error
+    try:
+        await ad.solve_captcha(sess, {"base_url": "", "api_key": "", "config": {}},
+                               "turnstile", "u", "k")
+        raise AssertionError("bina key solve ho gaya")
+    except ProviderError:
+        pass

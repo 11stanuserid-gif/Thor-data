@@ -194,7 +194,7 @@ def build_router(rt) -> Router:
 
     def adapter_kb(ptype: str) -> ReplyKeyboardMarkup:
         rows = [[btn("✨ Auto-detect", f"p:new:{ptype}:auto")]]
-        names = (["capsolver", "anticaptcha", "capmonster", "twocaptcha"]
+        names = (["arkose", "capsolver", "anticaptcha", "capmonster", "twocaptcha"]
                  if ptype == "captcha" else ["mailtm", "onesecmail"])
         for n in names:
             cls = (CAPTCHA_ADAPTERS if ptype == "captcha" else EMAIL_ADAPTERS).get(n)
@@ -216,6 +216,8 @@ def build_router(rt) -> Router:
             st = "🟢" if (r["enabled"] and r["status"] == "active") else (
                 "🟡" if r["enabled"] else "⚪")
             kb_rows.append([btn(f"{st} {r['name']} · {r['adapter']} #{r['id']}", f"p:view:{r['id']}")])
+        if ptype == "captcha":
+            kb_rows.append([btn("🧩 Arkose Solver lagao", "p:new:captcha:arkose")])
         if ptype == "email":
             kb_rows.append([btn("📬 Create inbox", "inbox:new"), btn("📁 My inboxes", "inbox:list")])
         kb_rows.append([btn(f"➕ Add {ptype}", f"p:add:{ptype}")])
@@ -250,13 +252,17 @@ def build_router(rt) -> Router:
         if r["last_error"]:
             lines.append(f"Last error: <code>{esc(str(r['last_error'])[:200])}</code>")
         rows = []
-        if r["type"] == "captcha":
+        if r["type"] == "captcha" and r["adapter"] == "arkose":
+            rows.append([btn("🧪 Health (pool)", f"t:health:{pid}"),
+                         btn("🧪 Solve test", f"t:recaptcha:{pid}")])
+        elif r["type"] == "captcha":
             rows.append([btn("🧪 Balance", f"t:balance:{pid}"), btn("🧪 reCAPTCHA", f"t:recaptcha:{pid}"),
                          btn("🧪 Image", f"t:image:{pid}")])
         else:
             rows.append([btn("🧪 Domains", f"t:domains:{pid}"), btn("🧪 Create inbox", f"t:inbox:{pid}")])
         rows.append([btn("▶️ Run full test", f"t:full:{pid}")])
-        rows.append([btn("✏️ Name", f"p:edit:{pid}:name"), btn("✏️ Base URL", f"p:edit:{pid}:base_url"),
+        url_label = "✏️ Solver URL" if r["adapter"] == "arkose" else "✏️ Base URL"
+        rows.append([btn("✏️ Name", f"p:edit:{pid}:name"), btn(url_label, f"p:edit:{pid}:base_url"),
                      btn("✏️ API key", f"p:edit:{pid}:api_key")])
         if r["adapter"] == "custom":
             rows.append([btn("⚙️ Edit JSON config", f"p:editcfg:{pid}")])
@@ -271,7 +277,7 @@ def build_router(rt) -> Router:
         out = []
         if row["type"] == "captcha":
             ok, msg = await mgr.quick_test(row, rt.http)
-            out.append(("Balance", ok, msg))
+            out.append(("Health (pool)" if row.get("adapter") == "arkose" else "Balance", ok, msg))
             sitekey = await db.get_setting(rt.bot_id, "test_sitekey", "")
             pageurl = await db.get_setting(rt.bot_id, "test_pageurl", "")
             ok, msg = await mgr.test_recaptcha(row, rt.http, sitekey, pageurl)
@@ -307,7 +313,7 @@ def build_router(rt) -> Router:
     async def cmd_help(m: Message):
         await m.answer(
             "🤖 <b>Provider Manager — help</b>\n\n"
-            "• 🧩 Captcha: add 2Captcha / CapSolver / AntiCaptcha / CapMonster / custom, test them, pick rotation\n"
+            "• 🧩 Captcha: Arkose Solver (apna) / 2Captcha / CapSolver / AntiCaptcha / CapMonster / custom — Arkose ke liye Captcha > Arkose Solver lagao, URL default bhara milega, API key khud daalo, Health button pool dikhayega\n"
             "• 📧 Email: add mail.tm / mail.gw / 1secmail / custom, create inboxes, read OTP codes\n"
             "• 🌐 Proxies: paste a list or import from URL, test them, remove dead ones\n"
             "• 🔄 Rotation: priority / round-robin / random / least-fail + failover cooldown + admin alerts\n"
@@ -623,7 +629,10 @@ def build_router(rt) -> Router:
             return
         await call.answer("Testing…")
         head = f"🧪 <b>{esc(row['name'])}</b> — "
-        if op in ("balance", "domains"):
+        if op == "health":
+            ok, msg = await mgr.test_health(row, rt.http)
+            text = head + f"solver health\n{'✅' if ok else '❌'} {esc(str(msg)[:300])}"
+        elif op in ("balance", "domains"):
             ok, msg = await mgr.quick_test(row, rt.http)
             text = head + f"balance/domains\n{'✅' if ok else '❌'} {esc(str(msg)[:300])}"
         elif op == "recaptcha":

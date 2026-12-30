@@ -46,6 +46,29 @@ class Services:
             token, _row = await self.manager.execute("captcha", call, op="solve_recaptcha")
             return token
 
+    async def solve_captcha(self, captcha_type: str = "turnstile",
+                            pageurl: Optional[str] = None,
+                            sitekey: Optional[str] = None) -> str:
+        """Generic solve (Arkose solver: type/pageurl/sitekey/sync).
+
+        Jo adapter solve_captcha rakhta hai wahi use hoga, baaki ke liye
+        purana solve_recaptcha flow.
+        """
+        if not pageurl:
+            pageurl = await self.db.get_setting(self.bot_id, "test_pageurl", "")
+        if not sitekey:
+            sitekey = await self.db.get_setting(self.bot_id, "test_sitekey", "")
+        # Solve 65s tak ja sakta hai, timeout usse kam na rakho.
+        timeout = max(await self._timeout(), 70.0)
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as session:
+            async def call(adapter, p, row):
+                if hasattr(adapter, "solve_captcha"):
+                    return await adapter.solve_captcha(session, p, captcha_type,
+                                                       pageurl, sitekey)
+                return await adapter.solve_recaptcha(session, p, sitekey, pageurl)
+            token, _row = await self.manager.execute("captcha", call, op="solve_captcha")
+            return token
+
     # ------------------------------------------------------------------ email
     async def create_email(self) -> dict:
         timeout = await self._timeout()

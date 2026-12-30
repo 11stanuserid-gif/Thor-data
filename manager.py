@@ -183,7 +183,10 @@ class ProviderManager:
             return False, f"unknown adapter {row.get('adapter')}"
         p = parse_provider_row(row)
         try:
-            if row.get("type") == "captcha":
+            if row.get("type") == "captcha" and hasattr(adapter, "health"):
+                ok, desc = await self.test_health(row, session)
+                return ok, desc
+            elif row.get("type") == "captcha":
                 bal = await adapter.balance(session, p)
                 desc = f"balance: {bal}"
             elif row.get("type") == "email":
@@ -192,6 +195,22 @@ class ProviderManager:
                 return False, "unsupported type"
             await self.record_success(row)
             return True, desc
+        except Exception as e:
+            await self.record_fail(row, str(e), notify=False)
+            return False, str(e)[:300]
+
+    async def test_health(self, row: dict, session) -> tuple:
+        """Solver health: pool_ready/pool_target dikhao (Arkose adapter)."""
+        adapter = get_adapter(row)
+        if adapter is None or not hasattr(adapter, "health"):
+            return False, f"health not supported by {row.get('adapter')}"
+        try:
+            d = await adapter.health(session, parse_provider_row(row))
+            ready = d.get("pool_ready", "?")
+            target = d.get("pool_target", "?")
+            status = d.get("status", "ok")
+            await self.record_success(row)
+            return True, f"solver {status} · pool_ready {ready}/{target} token ready"
         except Exception as e:
             await self.record_fail(row, str(e), notify=False)
             return False, str(e)[:300]

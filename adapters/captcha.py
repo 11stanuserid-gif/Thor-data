@@ -281,9 +281,87 @@ class CustomCaptchaAdapter(CaptchaAdapter):
         raise ProviderError("solve timeout")
 
 
+# ---------------------------------------------------------------- Arkose solver (apna)
+class ArkoseSolverAdapter(CaptchaAdapter):
+    """Apna Arkose solver: POST /solve (X-API-Key), GET /health pool_ready.
+
+    Default base customer Railway route hai; user panel se base URL aur
+    API key khud daalta hai — key code me kabhi hardcode nahi hoti.
+    Config (optional): {"captcha_type": "turnstile"} — default turnstile.
+    """
+    adapter = "arkose"
+    label = "🧩 Arkose Solver (apna solver)"
+    default_base = "https://front-door-production-8a1345e8.up.railway.app"
+
+    def _base(self, p):
+        return (p.get("base_url") or self.default_base).rstrip("/")
+
+    def _headers(self, p):
+        return {"X-API-Key": p.get("api_key") or "",
+                "Content-Type": "application/json"}
+
+    async def health(self, session, p) -> dict:
+        """GET /health -> dict (pool_ready, pool_target, status...)."""
+        try:
+            async with session.get(self._base(p) + "/health", timeout=20) as r:
+                d = await read_json(r, "arkose health")
+        except ProviderError:
+            raise
+        except Exception as e:
+            raise ProviderError(f"health request failed: {e}")
+        if not isinstance(d, dict):
+            raise ProviderError(f"unexpected health response: {str(d)[:200]}")
+        return d
+
+    async def balance(self, session, p) -> float:
+        # Is solver me balance nahi, ready token pool hai — wahi number.
+        d = await self.health(session, p)
+        try:
+            return float(d.get("pool_ready", 0))
+        except Exception:
+            return 0.0
+
+    async def solve_captcha(self, session, p, captcha_type, pageurl, sitekey) -> str:
+        if not (p.get("api_key") or ""):
+            raise ProviderError("API key nahi dali — panel me Captcha > provider > API key se daalo")
+        payload = {"type": captcha_type or "turnstile", "pageurl": pageurl,
+                   "sitekey": sitekey, "sync": True}
+        last_err = "solve failed"
+        for attempt in range(3):  # 502 par 5s ruk ke retry, max 3
+            try:
+                async with session.post(self._base(p) + "/solve", json=payload,
+                                        headers=self._headers(p), timeout=65) as r:
+                    status = r.status
+                    d = await read_json(r, "arkose solve")
+            except ProviderError:
+                raise
+            except Exception as e:
+                last_err = f"solve request failed: {e}"
+                if attempt < 2:
+                    await asyncio.sleep(5)
+                    continue
+                raise ProviderError(last_err)
+            if isinstance(d, dict) and d.get("token"):
+                return str(d["token"])
+            last_err = str((d or {}).get("error") or (d or {}).get("detail")
+                           or d)[:200]
+            if status in (401, 403):
+                raise ProviderError(f"API key galat hai ({status}): {last_err}")
+            if status == 502 and attempt < 2:
+                await asyncio.sleep(5)
+                continue
+            raise ProviderError(last_err)
+        raise ProviderError(last_err)
+
+    async def solve_recaptcha(self, session, p, sitekey, pageurl) -> str:
+        cfg = p.get("config") or {}
+        ctype = cfg.get("captcha_type") or "turnstile"
+        return await self.solve_captcha(session, p, ctype, pageurl, sitekey)
+
+
 CAPTCHA_ADAPTERS = {
-    a.adapter: a for a in (TwoCaptchaAdapter, CapsolverAdapter, AntiCaptchaAdapter,
-                           CapMonsterAdapter, CustomCaptchaAdapter)
+    a.adapter: a for a in (ArkoseSolverAdapter, TwoCaptchaAdapter, CapsolverAdapter,
+                           AntiCaptchaAdapter, CapMonsterAdapter, CustomCaptchaAdapter)
 }
 
 # order matters for auto detection (cheapest / least ambiguous first)
