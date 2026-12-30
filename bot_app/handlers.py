@@ -253,7 +253,10 @@ def build_router(rt) -> Router:
             f"Last check: {fmt_ts(r['last_check'])}",
         ]
         if r["last_error"]:
-            lines.append(f"Last error: <code>{esc(str(r['last_error'])[:200])}</code>")
+            err = str(r["last_error"])
+            if "{" in err or "hydra" in err:   # purana raw JSON user ko mat dikhao
+                err = "Email service ne sahi jawab nahi diya — dobara try karo."
+            lines.append(f"Last error: {esc(err[:200])}")
         rows = []
         if r["type"] == "captcha" and r["adapter"] == "arkose":
             rows.append([btn("🧪 Health (pool)", f"t:health:{pid}"),

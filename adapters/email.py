@@ -62,51 +62,102 @@ class EmailAdapter:
 
 
 # ---------------------------------------------------------------- mail.tm / mail.gw
+_MAIL_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 "
+                  "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36",
+    "Accept": "application/ld+json, application/json",
+}
+# Ek service domain khali de / down ho to dusri khud try hogi —
+# user ko provider/domain ka jhanjhat nahi, script khud sambhalega.
+_MAILTM_BASES = ["https://api.mail.tm", "https://api.mail.gw"]
+_domain_cache: dict = {}   # base -> last good domain list (known-domain fallback)
+
+
 class MailTmAdapter(EmailAdapter):
     adapter = "mailtm"
     label = "mail.tm / mail.gw API (no key needed)"
     default_base = "https://api.mail.tm"
 
+    def _bases(self, p):
+        first = (p.get("base_url") or self.default_base).rstrip("/")
+        out = [first]
+        # Sirf asal mail.tm/mail.gw par hi dusri service fallback hai;
+        # custom/test base par wahi ek try hoga.
+        if first in _MAILTM_BASES:
+            out += [b for b in _MAILTM_BASES if b != first]
+        return out
+
     async def _domains(self, session, base):
-        async with session.get(base + "/domains", timeout=20) as r:
+        async with session.get(base + "/domains", headers=_MAIL_HEADERS,
+                               timeout=20) as r:
+            if r.status != 200:
+                raise ProviderError(f"domain service HTTP {r.status}")
             d = await read_json(r, "domains")
         items = d.get("hydra:member") if isinstance(d, dict) else d
-        if not items:
-            raise ProviderError(f"no domains returned: {str(d)[:200]}")
-        return [it.get("domain") for it in items if it.get("domain")]
+        domains = [it.get("domain") for it in (items or [])
+                   if isinstance(it, dict) and it.get("domain")]
+        if domains:
+            _domain_cache[base] = domains
+            return domains
+        # Domain list khali aayi — pehle mili hui known domains se kaam chalao.
+        if _domain_cache.get(base):
+            return _domain_cache[base]
+        raise ProviderError("domain list khali aayi")
 
     async def test_domains(self, session, p) -> str:
-        base = (p.get("base_url") or self.default_base).rstrip("/")
-        try:
-            domains = await self._domains(session, base)
-        except ProviderError:
-            raise
-        except Exception as e:
-            raise ProviderError(f"domains request failed: {e}")
-        return f"{len(domains)} domains, e.g. {domains[0]}"
+        last = ""
+        for base in self._bases(p):
+            try:
+                domains = await self._domains(session, base)
+                return f"{len(domains)} domains, e.g. {domains[0]} ({base})"
+            except Exception as e:
+                last = str(e)
+        raise ProviderError(
+            "Email service abhi domain nahi de raha — thodi der baad "
+            f"dobara try karo. ({last})" if last else
+            "Email service abhi domain nahi de raha — thodi der baad dobara try karo.")
 
-    async def create_inbox(self, session, p) -> dict:
-        base = (p.get("base_url") or self.default_base).rstrip("/")
+    async def _create_on(self, session, base) -> dict:
         domains = await self._domains(session, base)
+        # Random username + password script khud banata hai.
         address = f"{_rand(10)}@{random.choice(domains)}"
         password = _rand(14)
-        async with session.post(base + "/accounts",
+        async with session.post(base + "/accounts", headers=_MAIL_HEADERS,
                                 json={"address": address, "password": password},
                                 timeout=20) as r:
             if r.status not in (200, 201):
-                body = await r.text()
-                raise ProviderError(f"create account HTTP {r.status}: {body[:200]}")
-        async with session.post(base + "/token",
+                raise ProviderError(f"inbox create HTTP {r.status}")
+        async with session.post(base + "/token", headers=_MAIL_HEADERS,
                                 json={"address": address, "password": password},
                                 timeout=20) as r:
             d = await read_json(r, "token")
         token = d.get("token") or d.get("id")
         if not token:
-            raise ProviderError(f"no token in response: {str(d)[:200]}")
-        return {"address": address, "password": password, "token": token, "meta": {"base": base}}
+            raise ProviderError("inbox token nahi mila")
+        return {"address": address, "password": password, "token": token,
+                "meta": {"base": base}}
+
+    async def create_inbox(self, session, p) -> dict:
+        last = ""
+        for base in self._bases(p):
+            try:
+                return await self._create_on(session, base)
+            except Exception as e:
+                last = str(e)
+        raise ProviderError(
+            "Random email abhi nahi ban paya — email service down lag raha "
+            f"hai, thodi der baad dobara try karo. ({last})" if last else
+            "Random email abhi nahi ban paya — thodi der baad dobara try karo.")
+
+    def _inbox_base(self, p, inbox):
+        # Inbox jis service par bana tha, messages bhi wahi se padho —
+        # warna mail.gw wala inbox mail.tm par khali dikhega.
+        meta = _inbox_meta(inbox)
+        return (meta.get("base") or inbox.get("_base")
+                or p.get("base_url") or self.default_base).rstrip("/")
 
     async def list_messages(self, session, p, inbox) -> list:
-        base = (p.get("base_url") or inbox.get("_base") or self.default_base).rstrip("/")
+        base = self._inbox_base(p, inbox)
         token = inbox.get("token") or ""
         headers = {"Authorization": f"Bearer {token}"}
         async with session.get(base + "/messages", headers=headers, timeout=20) as r:
@@ -123,7 +174,7 @@ class MailTmAdapter(EmailAdapter):
         return out
 
     async def read_message(self, session, p, inbox, msg_id) -> dict:
-        base = (p.get("base_url") or inbox.get("_base") or self.default_base).rstrip("/")
+        base = self._inbox_base(p, inbox)
         headers = {"Authorization": f"Bearer {inbox.get('token') or ''}"}
         async with session.get(f"{base}/messages/{msg_id}", headers=headers, timeout=20) as r:
             d = await read_json(r, "message")
@@ -144,46 +195,58 @@ class OneSecMailAdapter(EmailAdapter):
     adapter = "onesecmail"
     label = "1secmail.com API (no key needed)"
     default_base = "https://www.1secmail.com/api/v1/"
+    # 1secmail par registration nahi hota — known domain par random
+    # username hi inbox hai, isliye API down ho tab bhi email ban jata hai.
+    known_domains = ["1secmail.com", "1secmail.org", "1secmail.net",
+                     "wwjmp.com", "esiix.com", "xojxe.com", "yoggm.com"]
 
-    def _base(self, p):
-        return (p.get("base_url") or self.default_base).rstrip("/")
+    def _base(self, p, inbox=None):
+        meta = _inbox_meta(inbox) if inbox else {}
+        return (meta.get("base") or p.get("base_url")
+                or self.default_base).rstrip("/")
 
     async def test_domains(self, session, p) -> str:
         base = self._base(p)
         try:
-            async with session.get(base, params={"action": "getDomainList"}, timeout=20) as r:
+            async with session.get(base, params={"action": "getDomainList"},
+                                   headers=_MAIL_HEADERS, timeout=20) as r:
                 d = await read_json(r, "domains")
-        except ProviderError:
-            raise
-        except Exception as e:
-            raise ProviderError(f"domains request failed: {e}")
-        if not isinstance(d, list) or not d:
-            raise ProviderError(f"no domains returned: {str(d)[:200]}")
-        return f"{len(d)} domains, e.g. {d[0]}"
+        except Exception:
+            d = None
+        if isinstance(d, list) and d:
+            return f"{len(d)} domains, e.g. {d[0]}"
+        if base == self.default_base.rstrip("/"):
+            return (f"{len(self.known_domains)} known domains, "
+                    f"e.g. {self.known_domains[0]} (fallback)")
+        raise ProviderError(
+            "Email service abhi domain nahi de raha — thodi der baad dobara try karo.")
 
     async def create_inbox(self, session, p) -> dict:
         base = self._base(p)
+        addr = ""
         try:
             async with session.get(base, params={"action": "genRandomMailbox", "count": 1},
-                                   timeout=20) as r:
+                                   headers=_MAIL_HEADERS, timeout=20) as r:
                 d = await read_json(r, "genRandomMailbox")
-        except ProviderError:
-            raise
-        except Exception as e:
-            raise ProviderError(f"mailbox request failed: {e}")
-        if isinstance(d, list) and d:
-            addr = str(d[0])
-        elif isinstance(d, dict) and d.get("email"):
-            addr = str(d["email"])
-        else:
-            raise ProviderError(f"unexpected mailbox response: {str(d)[:200]}")
+            if isinstance(d, list) and d:
+                addr = str(d[0])
+            elif isinstance(d, dict) and d.get("email"):
+                addr = str(d["email"])
+        except Exception:
+            addr = ""
+        if "@" not in addr:
+            if base != self.default_base.rstrip("/"):
+                raise ProviderError(
+                    "Random email abhi nahi ban paya — thodi der baad dobara try karo.")
+            # API jawab na de to khud random username + known domain.
+            addr = f"{_rand(10)}@{random.choice(self.known_domains)}"
         login, _, domain = addr.partition("@")
         return {"address": addr, "password": "", "token": "",
-                "meta": {"login": login, "domain": domain}}
+                "meta": {"login": login, "domain": domain, "base": base}}
 
     async def list_messages(self, session, p, inbox) -> list:
         meta = _inbox_meta(inbox)
-        base = self._base(p)
+        base = self._base(p, inbox)
         params = {"action": "getMessages", "login": meta.get("login", ""),
                   "domain": meta.get("domain", "")}
         async with session.get(base, params=params, timeout=20) as r:
@@ -196,7 +259,7 @@ class OneSecMailAdapter(EmailAdapter):
 
     async def read_message(self, session, p, inbox, msg_id) -> dict:
         meta = _inbox_meta(inbox)
-        base = self._base(p)
+        base = self._base(p, inbox)
         params = {"action": "readMessage", "login": meta.get("login", ""),
                   "domain": meta.get("domain", ""), "id": msg_id}
         async with session.get(base, params=params, timeout=20) as r:
@@ -254,7 +317,7 @@ class CustomEmailAdapter(EmailAdapter):
                             {"api_key": p.get("api_key", "")})
         items = lookup(d, cfg.get("list_path", "domains"))
         if not items:
-            raise ProviderError(f"no domains returned: {str(d)[:200]}")
+            raise ProviderError("Email service abhi domain nahi de raha — thodi der baad dobara try karo.")
         first = items[0]
         if isinstance(first, dict):
             first = first.get("domain") or first.get("name") or str(first)
@@ -268,7 +331,7 @@ class CustomEmailAdapter(EmailAdapter):
                             {"api_key": p.get("api_key", "")})
         address = lookup(d, cfg.get("address_path", "address"))
         if not address:
-            raise ProviderError(f"no address in response: {str(d)[:200]}")
+            raise ProviderError("Random email abhi nahi ban paya — thodi der baad dobara try karo.")
         return {
             "address": str(address),
             "password": str(lookup(d, cfg.get("password_path", "password"), "") or ""),

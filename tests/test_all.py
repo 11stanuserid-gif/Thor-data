@@ -368,3 +368,58 @@ async def test_arkose_adapter():
         raise AssertionError("bina key solve ho gaya")
     except ProviderError:
         pass
+
+
+async def test_email_empty_domains_fallback_and_clean_error():
+    """mail.tm domain khali de to mail.gw try ho; dono fail to saaf error, raw JSON nahi."""
+    import adapters.email as em
+
+    class Resp:
+        def __init__(self, status, data):
+            self.status, self._data = status, data
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def json(self, content_type=None): return self._data
+        async def text(self): return json.dumps(self._data)
+
+    class FakeSession:
+        def get(self, url, **kw):
+            if url.startswith("https://api.mail.tm"):
+                return Resp(200, {"hydra:member": [], "hydra:totalItems": 0})
+            return Resp(200, {"hydra:member": [{"domain": "gw.test"}]})
+        def post(self, url, **kw):
+            if url.endswith("/accounts"):
+                return Resp(201, {"id": "a1"})
+            return Resp(200, {"token": "GWTOKEN"})
+
+    em._domain_cache.clear()
+    ad = EMAIL_ADAPTERS["mailtm"]()
+    p = {"base_url": "https://api.mail.tm", "api_key": "", "config": {}}
+    inbox = await ad.create_inbox(FakeSession(), p)
+    assert inbox["address"].endswith("@gw.test")
+    assert inbox["meta"]["base"] == "https://api.mail.gw"
+    assert inbox["password"]
+
+    class DeadSession:
+        def get(self, url, **kw):
+            return Resp(200, {"hydra:member": []})
+        def post(self, url, **kw):
+            return Resp(500, {})
+
+    em._domain_cache.clear()
+    try:
+        await ad.create_inbox(DeadSession(), p)
+        assert False, "error aana chahiye tha"
+    except ProviderError as e:
+        assert "hydra" not in str(e) and "{" not in str(e)
+        assert "dobara try" in str(e)
+
+    # 1secmail API down ho to known domain par random email khud bane
+    class DownSession:
+        def get(self, url, **kw):
+            raise ConnectionError("down")
+    one = EMAIL_ADAPTERS["onesecmail"]()
+    box = await one.create_inbox(DownSession(),
+                                 {"base_url": one.default_base, "api_key": "", "config": {}})
+    assert box["address"].split("@")[1] in one.known_domains
+    assert box["meta"]["login"] == box["address"].split("@")[0]

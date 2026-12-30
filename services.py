@@ -16,7 +16,7 @@ from typing import Optional
 
 import aiohttp
 
-from adapters import ProviderError, extract_code
+from adapters import EMAIL_ADAPTERS, ProviderError, extract_code
 from manager import ProviderManager, parse_provider_row, get_adapter
 
 
@@ -71,19 +71,57 @@ class Services:
 
     # ------------------------------------------------------------------ email
     async def create_email(self) -> dict:
-        timeout = await self._timeout()
+        """Random email khud banao — user ko provider/domain nahi chunna.
+
+        Pehle configured providers (rotation/failover), phir built-in free
+        adapters (mail.tm -> mail.gw -> 1secmail) auto-failover. Jo adapter
+        kaam kare, usi ka provider row inbox ke saath jud jata hai taaki
+        OTP/message polling usi inbox se continue ho.
+        """
+        timeout = max(await self._timeout(), 45.0)
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as session:
-            async def call(adapter, p, row):
-                inbox = await adapter.create_inbox(session, p)
-                inbox["provider_id"] = row["id"]
-                return inbox
-            inbox, row = await self.manager.execute("email", call, op="create_inbox")
+            inbox = row = None
+            try:
+                async def call(adapter, p, r):
+                    box = await adapter.create_inbox(session, p)
+                    box["provider_id"] = r["id"]
+                    return box
+                inbox, row = await self.manager.execute("email", call, op="create_inbox")
+            except Exception:
+                inbox = None
+            if inbox is None:
+                errors = []
+                for name in ("mailtm", "onesecmail"):
+                    adapter = EMAIL_ADAPTERS[name]()
+                    p = {"base_url": adapter.default_base, "api_key": "", "config": {}}
+                    try:
+                        inbox = await adapter.create_inbox(session, p)
+                    except Exception as e:
+                        errors.append(str(e))
+                        continue
+                    row = await self._ensure_email_provider(name, adapter)
+                    inbox["provider_id"] = row["id"]
+                    break
+                if inbox is None:
+                    raise ProviderError(
+                        "Random email abhi nahi ban paya — email services "
+                        "down lag rahi hain, thodi der baad dobara try karo.")
             db_id = await self.db.add_inbox(
                 self.bot_id, row["id"], inbox["address"],
                 inbox.get("password", ""), inbox.get("token", ""), inbox.get("meta", {}),
             )
             inbox["id"] = db_id
             return inbox
+
+    async def _ensure_email_provider(self, name: str, adapter) -> dict:
+        for r in await self.db.list_providers(self.bot_id, "email"):
+            if r.get("adapter") == name:
+                return r
+        pid = await self.db.add_provider(
+            self.bot_id, "email", name,
+            "Auto email" if name == "mailtm" else "Auto email (1secmail)",
+            adapter.default_base, "", {})
+        return await self.db.get_provider(pid)
 
     async def list_messages(self, inbox_row: dict) -> list:
         provider = await self.db.get_provider(inbox_row["provider_id"])
